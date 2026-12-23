@@ -813,11 +813,12 @@ void tank_init(tank_t *t, uint32_t seed) {
     t->stage_fish = -1; t->hold_light = false;
     t->drag_active = false; t->drag_has_prev = false; t->drag_dist = 0;
     for (int b = 0; b < VEG_BEDS_MAX; b++) {
-        /* a fresh tank's canopy has a natural profile: fronds within +-0.04
-           of VEG_START, seeded per slot so it's the same tank every boot */
+        /* a fresh tank's canopy has a natural profile: fronds seeded per slot (the same tank every boot), with
+           visibly different lengths around VEG_START - DISC port: was +-0.04, a row of near-equal blades that read
+           as a hedge; now each frond is 0.18..0.52 tall and a bed averages VEG_START as before */
         for (int i = 0; i < VEG_FRONDS_MAX; i++) {
             uint32_t h = (uint32_t)((b * 17 + i + 1) * 2654435761u);
-            t->veg_h[b][i] = VEG_START + ((int)(h >> 8 & 255) - 128) / 128.0f * 0.04f;
+            t->veg_h[b][i] = VEG_START + ((int)(h >> 8 & 255) - 128) / 128.0f * 0.17f;
         }
     }
     veg_sync(t);
@@ -1210,6 +1211,15 @@ void tank_veg_set(tank_t *t, int b, float g) {
     for (int i = 0; i < VEG_FRONDS_MAX; i++) t->veg_h[b][i] = g;
     veg_sync(t);
 }
+/* DISC port: a plant put in (bought, placed, reset to its spot) starts as a young tuft whose leaves each have their
+   own length, 0.18..0.52 around VEG_START, instead of four identical blades */
+static void veg_plant_seed(tank_t *t) {
+    for (int i = 0; i < VEG_FRONDS_MAX; i++) {
+        uint32_t h = (uint32_t)((3 * 17 + i + 1) * 2654435761u);
+        t->veg_h[3][i] = VEG_START + ((int)(h >> 8 & 255) - 128) / 128.0f * 0.17f;
+    }
+    veg_sync(t);
+}
 
 /* is (x,y) inside bed b's canopy? */
 /* is (x,y) within `side` px of some frond of bed b sideways, and no more than
@@ -1282,9 +1292,16 @@ static int veg_cut(tank_t *t, float x0, float y0, float x1, float y1, bool landi
             float cy = y0 + (y1 - y0) * u;
             float hf = (TANK_BOT - 16 - cy) / ((VEG_SEGS_FULL - 1) * VEG_SEG_PX);
             if (hf < VEG_NUB) hf = VEG_NUB;
-            if (hf >= t->veg_h[b][i]) continue;    /* the stroke passed above the tip */
-            t->trim_px += (t->veg_h[b][i] - hf) * (VEG_SEGS_FULL - 1) * VEG_PAY_PX;   /* the inches (sand dollars) */
-            t->veg_h[b][i] = hf;
+            const float oldh = t->veg_h[b][i];
+            if (hf >= oldh) continue;              /* the stroke passed above the tip */
+            /* DISC port: each blade the stroke crosses is left its own length, scattered around the stroke line
+               (0.86..1.06 of it), instead of every frond in the reach ending on one flat line */
+            float hc = hf * (1.0f + tank_randf(t, -0.14f, 0.06f));
+            if (hc > oldh - 0.01f) hc = oldh - 0.01f;
+            if (hc < VEG_NUB) hc = VEG_NUB;
+            if (hc >= oldh) continue;
+            t->trim_px += (oldh - hc) * (VEG_SEGS_FULL - 1) * VEG_PAY_PX;   /* the inches (sand dollars) */
+            t->veg_h[b][i] = hc;
             cuts++;
             int puffs = 2;                         /* cut leaves drift up */
             for (int k = 0; k < MAX_BUBBLE && puffs > 0; k++) {
@@ -3715,7 +3732,7 @@ static void shrimp_scatter(tank_t *t, float x, float y, float radius) {
     if (any) t->shrimp_tt = fminf(t->shrimp_tt, 3.0f);                /* and regroup somewhere new */
 }
 void tank_plant_place(tank_t *t) {
-    tank_veg_set(t, 3, VEG_START);                          /* a young plant; it grows from here */
+    veg_plant_seed(t);                                      /* a young plant; its leaves each have their own length and grow from here */
 }
 void tank_castle_place(tank_t *t) {
     t->castle_x = 0; t->castle_z = DECOR_Z_FRONT;          /* the default spot, the fish swim through */
@@ -3988,7 +4005,7 @@ bool tank_decor_shift(tank_t *t, int item, int dir) {
 }
 void tank_decor_reset(tank_t *t, int item) {
     { int s = tank_decor_slot(item); if (s >= 0) t->decor_rank[s] = 0; }
-    if (item == 0) { t->plant_x = 0; t->plant_z = DECOR_Z_BACK; t->plant_under = 0; tank_veg_set(t, 3, VEG_START); }
+    if (item == 0) { t->plant_x = 0; t->plant_z = DECOR_Z_BACK; t->plant_under = 0; veg_plant_seed(t); }
     if (item == 2) { t->castle_x = 0; t->castle_z = DECOR_Z_FRONT; t->castle_stage = 0; }
     if (item == 3) { t->coral_x = 0; t->coral_z = DECOR_Z_FRONT; t->coral_rgb = 0; t->coral_growth = 0; t->coral_acc = 0; }
     if (item == 4) { t->cluster_x = 0; t->cluster_z = DECOR_Z_FRONT; t->cluster_scheme = 0; t->cluster_growth = 0; t->cluster_acc = 0; }

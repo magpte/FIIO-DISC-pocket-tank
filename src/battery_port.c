@@ -64,7 +64,9 @@ static void refresh(void) {
     else if (ma < -20) st = BAT_ON_BATTERY;
     else if (uv >= 4150000) st = BAT_FULL;
     else st = BAT_ON_BATTERY;
-    bool changed = (st != s_state) || (int)(f * 100 + 0.5f) != (int)(s_frac * 100 + 0.5f) || !s_ok;
+    /* INFO only when the charge state changes (or the first good read): the gauge's idle voltage sits on the 56/57 %
+       boundary and a per-second INFO line for every wobble buried the app's own log; the 1 s sample is DEBUG */
+    bool changed = (st != s_state) || !s_ok;
     s_ok = true;
     s_frac = f; s_state = st; s_mv = uv / 1000; s_cur_ua = cur; s_raw = cur; s_temp_dc = temp;
     if (changed) {

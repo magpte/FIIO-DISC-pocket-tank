@@ -822,10 +822,12 @@ enum { SET_TAP_NONE = 0, SET_TAP_CLOSE = 1, SET_TAP_BRIGHT = 2, SET_TAP_VOLUME =
                                       (render_vignette) - the platform saves it as a DEVICE setting ("vigoff" = !value) */
        SET_TAP_GFX_PAGE = 16,      /* the GRAPHICS tile opened its page (*value 1) or the page's BACK came back (*value 0): the
                                       settings page is still the one up - nothing for the platform to do but say so */
-       SET_TAP_GFX = 14 };         /* the GRAPHICS page's QUALITY row (0.4.2; the tile itself until the page): the setting already changed (render_gfx_level;
+       SET_TAP_GFX = 14,           /* the GRAPHICS page's QUALITY row (0.4.2; the tile itself until the page): the setting already changed (render_gfx_level;
                                       the drawing takes it up at the next frame); *value = the level now - the platform saves it as a DEVICE setting */
+       SET_TAP_EXIT = 17 };        /* DISC port: the foot's EXIT (the power glyph, far left) - the platform saves and leaves the app
+                                      (the firmware then paints its own screen again); *value 0 */
 /* the settings page's foot buttons and tiles, where they are drawn (PAGE coordinates) */
-enum { SET_BOX_UPDATES = 0, SET_BOX_LINK, SET_BOX_CLOSE,   /* the foot, left to right */
+enum { SET_BOX_EXIT = 0, SET_BOX_UPDATES, SET_BOX_LINK, SET_BOX_CLOSE,   /* the foot, left to right: EXIT | UPDATES | LINK | CLOSE */
        SET_BOX_TILE,                                       /* ROTATION (the watch: SCREEN) */
        SET_BOX_GFX, SET_BOX_N };                           /* GRAPHICS */
 void render_settings_box(int which, int *x, int *y, int *w, int *h);
@@ -1431,7 +1433,7 @@ int render_ms_down(void);
  * (SET_FOOT_Y, SET_UPD_X / _W and SET_CLOSE_X are the old text foot's places, kept for the ADVANCED page's) */
 #define SET_NAV_SQ    MSP_FOOT_SQ
 #define SET_NAV_GAP   24
-#define SET_NAV_X(i)  ((PAGE_W - 3 * SET_NAV_SQ - 2 * SET_NAV_GAP) / 2 + (i) * (SET_NAV_SQ + SET_NAV_GAP))   /* 0 UPDATES, 1 LINK, 2 CLOSE */
+#define SET_NAV_X(i)  ((PAGE_W - 4 * SET_NAV_SQ - 3 * SET_NAV_GAP) / 2 + (i) * (SET_NAV_SQ + SET_NAV_GAP))   /* 0 EXIT, 1 UPDATES, 2 LINK, 3 CLOSE */
 #if TANK_WORN
 #define SET_NAV_Y     368
 #else

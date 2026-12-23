@@ -370,7 +370,7 @@ static void render_frame(int64_t now, float dt, uint32_t *frames, int64_t *rende
         render_sd_toast(&tank, dst, TANK_W);
     }
 
-    int sel = touch_port_selected();
+    int sel = page ? -1 : touch_port_selected();   /* a page (MILESTONES, SETTINGS, ...) owns the glass: the tap's fish card must not sit over it */
     if (sel >= 0) render_stats_card(&tank, sel, dst, TANK_W);
     {
         bool pages = touch_port_milestones() || touch_port_settings() || touch_port_updates() || touch_port_shop() || touch_port_collection() || touch_port_shelf()
@@ -467,6 +467,14 @@ static void frame_step(int64_t *last_us, int64_t *frames_since_log, int64_t *ren
         else if (w == SET_TAP_VIG) { if (kv_get_u8("vigoff", 255) != !v) kv_put_u8("vigoff", !v); LOGI(TAG, "settings: vignette %s (saved)", v ? "ON" : "OFF"); }
         else if (w == SET_TAP_ROTATE) LOGI(TAG, "settings: rotation %s", v ? "LOCKED" : "unlocked");
         else if (w == SET_TAP_CLOSE) LOGI(TAG, "settings: closed");
+        else if (w == SET_TAP_EXIT) {
+            /* DISC port: the SETTINGS foot's EXIT - write the tank at once, then leave the loop; cleanup() hands the
+               glass back to the firmware, which repaints its own screen */
+            const bool saved = progression_save(&tank);
+            LOGI(TAG, "settings: EXIT pressed - %s, leaving the app", saved ? "tank saved" : "SAVE FAILED");
+            audio_port_sleep();
+            s_quit = true;
+        }
         else if (w) LOGD(TAG, "settings: tap %d value %d", w, v);
     }
     {

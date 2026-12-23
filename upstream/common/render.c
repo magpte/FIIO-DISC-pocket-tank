@@ -15783,8 +15783,11 @@ void render_milestones(const tank_t *t, uint16_t *fb, int stride) {
             if (give_line(t, g_ms_row, gl, sizeof gl)) memcpy(g_ms_sub, gl, sizeof g_ms_sub);   /* GIVE has the line (0.4) */
             else if (g_ms_sell_armed) snprintf(g_ms_sub, sizeof g_ms_sub, "TAP AGAIN TO SELL FOR %d", worth);   /* (the price left the button with the icons) */
             else if (can) snprintf(g_ms_sub, sizeof g_ms_sub, "WORTH %d SAND DOLLARS", worth);
-            else if (g_ms_sell_asked) snprintf(g_ms_sub, sizeof g_ms_sub, "%s", f->away ? "VISITING NEXT DOOR" : !progression_keeps_two(t, g_ms_row) ? "KEEP AT LEAST TWO FISH" : render_fry_first_line(t));
-            else g_ms_sub[0] = 0;                  /* (the line's room stays: the buttons never move) */
+            /* DISC port (fix: the card looked half drawn - a band of empty card between the stage and the buttons):
+               the "why SELL waits" line is shown straight away, not only after the dim SELL was tapped */
+            else if (f->away) snprintf(g_ms_sub, sizeof g_ms_sub, "VISITING NEXT DOOR");
+            else if (!progression_keeps_two(t, g_ms_row)) snprintf(g_ms_sub, sizeof g_ms_sub, "KEEP AT LEAST TWO FISH");
+            else snprintf(g_ms_sub, sizeof g_ms_sub, "%s", render_fry_first_line(t));
         }
         rect_fill(&c, X, Y, W, H, 0x04141a);
         rect_edge(&c, X, Y, W, H, MSP_TEAL); rect_edge(&c, X + 1, Y + 1, W - 2, H - 2, 0x1c2f36);
@@ -15817,8 +15820,9 @@ void render_milestones(const tank_t *t, uint16_t *fb, int stride) {
         else if (g_ms_icon) blit_icon_scaled(&c, X + (W - g_ms_icon->w * 2) / 2, Y + 16 + (32 - g_ms_icon->w), g_ms_icon, 2, g_ms_lit);
         else if (g_ms_fish >= 0 && g_ms_fish < t->n_fish) {
             const fish_t *f = &t->fish[g_ms_fish];
-            if (g_ms_lit) fish_as_is(fb, stride, X + W / 2, Y + 48, f->size * 1.6f, f, f->color, f->fin, f->accent, FISH_ROOM_CARD, false, t->clock);
-            else          fish_as_is(fb, stride, X + W / 2, Y + 48, f->size * 1.6f, f, MSP_DIM, MSP_DIM, MSP_DIM, FISH_ROOM_CARD, false, t->clock);
+            const float psz = fmaxf(f->size * 1.6f, 0.85f);   /* DISC port: a fry's own body is small - keep the card's portrait readable */
+            if (g_ms_lit) fish_as_is(fb, stride, X + W / 2, Y + 48, psz, f, f->color, f->fin, f->accent, FISH_ROOM_CARD, false, t->clock);
+            else          fish_as_is(fb, stride, X + W / 2, Y + 48, psz, f, MSP_DIM, MSP_DIM, MSP_DIM, FISH_ROOM_CARD, false, t->clock);
         } else if (g_ms_fry)
             render_fish_preview(fb, stride, X + W / 2, Y + 48, 0.9f, g_ms_lit ? MSP_TEAL : MSP_DIM, g_ms_lit ? MSP_TEAL : MSP_DIM, g_ms_lit ? MSP_TEAL : MSP_DIM, NULL, FISH_ROOM_CARD, t->clock);
         else if (g_ms_tankrow && g_ms_k < 0) ms_school(t, fb, stride, X, Y, W);   /* TANK's tally: the school */
@@ -17564,8 +17568,20 @@ void render_set_gfx_level(int level) { s_gfx_down = (uint8_t)(level >= RENDER_GF
 bool render_gfx_low(void) { return s_gfx_down == GFX_LOW_DOWN; }
 const char *render_gfx_name(void) { return s_gfx_down == GFX_LOW_DOWN ? "LOW" : s_gfx_down == GFX_MEDIUM_DOWN ? "MEDIUM" : "HIGH"; }
 void render_settings_box(int which, int *x, int *y, int *w, int *h) {
-    if (which >= SET_BOX_UPDATES && which <= SET_BOX_CLOSE) { *x = SET_NAV_X(which); *y = SET_NAV_Y; *w = *h = SET_NAV_SQ; return; }
+    if (which >= SET_BOX_EXIT && which <= SET_BOX_CLOSE) { *x = SET_NAV_X(which); *y = SET_NAV_Y; *w = *h = SET_NAV_SQ; return; }
     *x = which == SET_BOX_GFX ? SET_TILE_X1 : SET_TILE_X0; *y = SET_SEG_Y(SET_ROW5_Y); *w = SET_TILE_W; *h = SET_SEG_H;
+}
+/* DISC port: the power glyph for the foot's EXIT square (the others are sprite icons; this one is drawn in code so the
+ * shared icon tables need no new asset): a ring open at the top and the bar through the opening */
+static void set_power_icon(ctx_t *c, int cx, int cy, uint32_t rgb) {
+    for (int y = -12; y <= 12; y++)
+        for (int x = -12; x <= 12; x++) {
+            const float d = sqrtf((float)(x * x + y * y));
+            if (d < 7.5f || d > 10.5f) continue;
+            if (y < -6 && x > -5 && x < 5) continue;          /* the gap the bar stands in */
+            rect_fill(c, cx + x, cy + y, 1, 1, rgb);
+        }
+    rect_fill(c, cx - 2, cy - 13, 4, 13, rgb);
 }
 static void set_gfx_icon(ctx_t *c, int x, int cy, int level, uint32_t rgb) {
     for (int i = 0; i < 3; i++) {
@@ -17668,12 +17684,13 @@ void render_settings(const tank_t *t, uint16_t *fb, int stride, int bright_pct, 
        is ever "selected" here: each is its own action) */
     {
         static const icon_t *const NAV[3] = { &icon_settings_updates, &icon_settings_link, &icon_foot_close };
-        for (int i = 0; i < 3; i++) {
-            int x, y, w, h; render_settings_box(SET_BOX_UPDATES + i, &x, &y, &w, &h);
+        for (int i = 0; i < 4; i++) {
+            int x, y, w, h; render_settings_box(SET_BOX_EXIT + i, &x, &y, &w, &h);
             fs_button(&c, x, y);
-            blit_icon(&c, x + (w - NAV[i]->w) / 2, y + (h - NAV[i]->h) / 2, NAV[i], 255);
+            if (i == 0) set_power_icon(&c, x + w / 2, y + h / 2, 0xff725c);   /* EXIT (DISC port): the power glyph, warm against the teal */
+            else blit_icon(&c, x + (w - NAV[i - 1]->w) / 2, y + (h - NAV[i - 1]->h) / 2, NAV[i - 1], 255);
 #if PT_UPD_HINT_SHOW
-            if (i == 0 && net_port_hint_offer()) hint_mark(&c, x + w - 4, y + 4, 10);   /* (0.4.5, placement 3) on the square's corner */
+            if (i == 1 && net_port_hint_offer()) hint_mark(&c, x + w - 4, y + 4, 10);   /* (0.4.5, placement 3) on the square's corner */
 #endif
         }
     }
@@ -17693,10 +17710,10 @@ int render_settings_tap(float x, float y, int *value) {
     x -= PAGE_X; y -= PAGE_Y;                    /* the page's own coordinates */
     *value = 0;
     if (y >= SET_NAV_HIT_Y1) return SET_TAP_NONE;   /* (under the foot: the version caption) */
-    if (y >= SET_NAV_HIT_Y0) {                   /* THE FOOT (0.4.2): UPDATES | LINK | CLOSE, each to half the gap */
-        static const int NAV[3] = { SET_TAP_UPDATES, SET_TAP_LINK, SET_TAP_CLOSE };
-        for (int i = 0; i < 3; i++) {
-            int bx, by, bw, bh; render_settings_box(SET_BOX_UPDATES + i, &bx, &by, &bw, &bh);
+    if (y >= SET_NAV_HIT_Y0) {                   /* THE FOOT (0.4.2; DISC port: EXIT | UPDATES | LINK | CLOSE), each to half the gap */
+        static const int NAV[4] = { SET_TAP_EXIT, SET_TAP_UPDATES, SET_TAP_LINK, SET_TAP_CLOSE };
+        for (int i = 0; i < 4; i++) {
+            int bx, by, bw, bh; render_settings_box(SET_BOX_EXIT + i, &bx, &by, &bw, &bh);
             if (x >= bx - SET_NAV_GAP / 2 && x < bx + bw + SET_NAV_GAP / 2) return NAV[i];
         }
         return SET_TAP_NONE;
@@ -17835,7 +17852,7 @@ int render_settings_touch(tank_t *t, float x, float y, bool down, int *value) {
                                                                   says it - a loop patching after a nibble, or not planned yet, is not this page's
                                                                   (the second review: a keeper who opens the page and touches nothing never sees it) */
                 r = SET_TAP_GFX_PAGE; *value = 1;
-            } else if (h == SET_TAP_CLOSE || h == SET_TAP_UPDATES || h == SET_TAP_LINK) { r = h; *value = v; }
+            } else if (h == SET_TAP_CLOSE || h == SET_TAP_UPDATES || h == SET_TAP_LINK || h == SET_TAP_EXIT) { r = h; *value = v; }
         }
     }
     s_set_down = down;

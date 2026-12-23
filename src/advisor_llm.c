@@ -98,13 +98,14 @@ static void *host_alloc(size_t n) { return calloc(1, n); }
 
 bool advisor_llm_init(const char *model_path, const char *tok_path) {
     int64_t t0 = now_us();
-    /* try next to the executable first, then the given path */
+    /* try next to the executable first, then the given path (an absolute path is used as it is: app_path() already
+       hands one in, and joining it to app_dir() produced a useless "/a//a/..." probe that logged a warning) */
     char full[600];
     snprintf(full, sizeof full, "%s/%s", app_dir(), model_path);
-    g_model_bytes = slurp(full, &g_model_len);
+    g_model_bytes = model_path[0] == '/' ? slurp(model_path, &g_model_len) : slurp(full, &g_model_len);
     if (!g_model_bytes) { LOGW(TAG, "model not at %s, trying %s", full, model_path); g_model_bytes = slurp(model_path, &g_model_len); }
     snprintf(full, sizeof full, "%s/%s", app_dir(), tok_path);
-    uint8_t *tb = slurp(full, &g_tok_len);
+    uint8_t *tb = tok_path[0] == '/' ? slurp(tok_path, &g_tok_len) : slurp(full, &g_tok_len);
     if (!tb) { LOGW(TAG, "tokenizer not at %s, trying %s", full, tok_path); tb = slurp(tok_path, &g_tok_len); }
     if (!g_model_bytes || !tb) {
         LOGE(TAG, "model/tokenizer missing (%s, %s): rules advisor only", model_path, tok_path);

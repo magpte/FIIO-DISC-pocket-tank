@@ -126,7 +126,16 @@ log_max = 524288         # 单个日志文件上限，字节，默认 512 KB
 - **存档**：全部落在 `<app>/saves/`：`tank.sav`（原子写）、`storage.bin`（货架存储 2.8 MB，首次创建写满 0xFF）、`frame/`、访客/礼物 blob、`settings.kv`。清空存档/重置由游戏内页面和 upstream `progression_erase_all` 完成。
 - **LLM**：`advisor_llm.c` 用后台线程跑 `advisor_core`，主线程只取结果；模型或 tokenizer 缺失时退回规则顾问，日志里有 `LLM unavailable` 说明。决策耗时见每 10 秒状态行。
 - **按键**：`disc_hw_keys_read` — POWER 开关屏/背光，VOL+ / VOL- 调音量并保存，PLAY 仅记日志。
-- **退出**：`long_press_exit: y`，由固件长按电源退出（收到 SIGTERM 后停音频、恢复背光、恢复 fb 偏移）。
+- **退出**：设置页底部最左新增电源图标按钮 **EXIT**（`SET_BOX_EXIT`/`SET_TAP_EXIT`）：点一下即保存存档（`progression_save`）并退出本应用，清理音频/显示/触摸后由固件重画原厂界面。原有 `long_press_exit: y`（长按电源键约 3 秒退出）仍可用。
+
+## 与 upstream v0.4.5 的差异（本地修复，改在 vendored 副本里）
+
+- `upstream/common/render.h` / `render.c`：设置页脚部由 3 个方块（UPDATES | LINK | CLOSE）改为 4 个（**EXIT** | UPDATES | LINK | CLOSE，`SET_NAV_X` 按 4 个重排，EXIT 用代码画的电源符号 + 暖色，其他仍用原图标）；`SET_TAP_EXIT = 17`、`SET_BOX_EXIT = 0`。里程碑详情卡片（鱼卡片弹窗）：不可出售时也立即显示原因行（`KEEP AT LEAST TWO FISH` / `VISITING NEXT DOOR` / `LIGHT ON TO NAME THIS FRY` 等），不再留空一圈等点 SELL 才出现；鱼的头像最小 0.85（小鱼苗不再缩成一点）。静音/拖动等原有逻辑不变。
+- `upstream/firmware_main/touch_port_ft3168.c`：设置页收到 `SET_TAP_EXIT` 时经 `s_set_what` 交给 main（日志 `settings: EXIT (leave the app)`）。
+- `src/main.c`：`render_frame` 中只有在**没有整页**（milestones / settings / updates / shop / collection / shelf / advanced / setup about 等）时才画点击鱼后的状态卡（`sel = page ? -1 : touch_port_selected()`）。此前页面已打开但仍按 `touch_port_selected()` 画状态卡，会叠在里程碑页和详情弹窗上；10 秒后被触摸端口的 `s_sel` 自动消失逻辑清掉，于是表现为"卡片挡住页面、过一会儿盲操消失"。收到 `SET_TAP_EXIT` 时存档、`audio_port_sleep`、置退出标志。
+- `upstream/common/tank.c`：新缸水草每根高度由 `VEG_START±0.04` 改为 `VEG_START±0.17`（0.18..0.52，床均值仍约 0.35，不影响生长/舒适度）；剑叶草种下/复位用 `veg_plant_seed` 同样按株随机；剪刀 `veg_cut` 每根被剪到的草在剪切线高度附近随机（×0.86..1.06，夹在 `VEG_NUB` 与旧高度以下），不再剪成一条直线。存档仍然按株写 `veg_h`，旧档直读。
+- `src/advisor_llm.c`：已经是绝对路径的模型/tokenizer 不再先拼一次 `app_dir()` 产生无用的 `...//...` 探测警告。
+- `src/battery_port.c`：电池 INFO 日志只在状态变化（充电/放电/满/首次成功）时打，避免电压在 56/57% 边界抖动导致每秒一条；逐秒采样仍在 DEBUG。
 
 ## 已知限制（第一版）
 
