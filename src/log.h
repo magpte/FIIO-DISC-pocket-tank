@@ -2,7 +2,7 @@
  *
  * Writes one line per event to <app dir>/logs/pocket_tank.log (append), with
  * wall-clock time, monotonic ms, level and tag. Rotates once to *.1 when the
- * file passes PT_LOG_MAX (default 512 KB). The level comes from --log-level,
+ * file passes PT_LOG_MAX (default 4 MB). The level comes from --log-level,
  * the PT_LOG_LEVEL env var, or log_level in <app>/debug.cfg; default INFO.
  * PT_LOG_FILE overrides the path, PT_LOG_STDERR=1 mirrors to stderr.
  *

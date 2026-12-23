@@ -18,6 +18,13 @@ static int64_t s_last_us;
 static bool  s_ok;
 static int   s_cell_mah;
 static int   s_cur_ua, s_raw, s_temp_dc;
+/* state debounce: the charger's end-of-charge current pulses between 0 and a few mA, so a
+   single 1 s sample can flip CHARGING <-> FULL <-> ON BATTERY. A different state has to hold
+   for this long before it is committed (and reaches battery_tick's cable-edge detection). */
+#define BAT_STATE_DEBOUNCE_US  (3 * 1000000LL)
+static int   s_cand = -1;        /* state waiting to be committed, -1 = none */
+static int64_t s_cand_us;
+static bool  s_seeded;           /* a state has been committed at least once (survives read glitches) */
 
 /* 1S Li-ion open-circuit voltage -> state of charge, piecewise linear (mV) */
 static const struct { int mv, pct; } CURVE[] = {
@@ -55,23 +62,38 @@ static void refresh(void) {
     if (rc != 0) cur = 0;
     int temp = 0;
     disc_hw_battery_temperature_decic(&temp);
-    /* the driver's raw current: microamps on the cw221X Linux driver; a small
-     * number (< 5000) is taken as mA so either unit decodes sanely */
-    int ma = (cur > 5000 || cur < -5000) ? cur / 1000 : cur;
+    /* the driver's raw current is microamps (log shows 1353600 for ~1.35 A): divide once. The old
+       "small number (< 5000) is taken as mA" heuristic misread the full-charge pulses (raw 0/800/
+       3200/-800 uA) as hundreds of mA and kept flipping the state through the +/-20 mA test. */
+    int ma = cur / 1000;
     float f = pct_from_uv(uv) / 100.0f;
-    int st;
-    if (ma > 20) st = BAT_CHARGING;
-    else if (ma < -20) st = BAT_ON_BATTERY;
-    else if (uv >= 4150000) st = BAT_FULL;
-    else st = BAT_ON_BATTERY;
-    /* INFO only when the charge state changes (or the first good read): the gauge's idle voltage sits on the 56/57 %
-       boundary and a per-second INFO line for every wobble buried the app's own log; the 1 s sample is DEBUG */
-    bool changed = (st != s_state) || !s_ok;
+    int raw_st;
+    if (ma > 20) raw_st = BAT_CHARGING;
+    else if (ma < -20) raw_st = BAT_ON_BATTERY;
+    else if (uv >= 4150000) raw_st = BAT_FULL;
+    else raw_st = BAT_ON_BATTERY;
+    /* debounce: commit a new state only after it has held for BAT_STATE_DEBOUNCE_US */
+    bool first = !s_seeded;
+    int st = s_state;
+    if (first) {
+        st = raw_st; s_cand = -1; s_seeded = true;
+    } else if (raw_st == s_state) {
+        s_cand = -1;
+    } else if (raw_st != s_cand) {
+        s_cand = raw_st; s_cand_us = now;
+    } else if (now - s_cand_us >= BAT_STATE_DEBOUNCE_US) {
+        st = raw_st; s_cand = -1;
+    }
+    bool changed = first || st != s_state;
     s_ok = true;
     s_frac = f; s_state = st; s_mv = uv / 1000; s_cur_ua = cur; s_raw = cur; s_temp_dc = temp;
+    /* INFO only when the committed charge state changes (or the first good read); the 1 s sample is DEBUG */
     if (changed) {
         LOGI(TAG, "v=%d mV cur_raw=%d (%d mA) temp=%d.%d C -> %d%% state=%d%s", s_mv, cur, ma, temp / 10, abs(temp % 10), (int)(f * 100 + 0.5f), st,
              st == BAT_CHARGING ? " CHARGING" : st == BAT_FULL ? " FULL" : st == BAT_PLUGGED ? " PLUGGED" : " ON BATTERY");
+    } else if (s_cand >= 0) {
+        LOGD(TAG, "v=%d mV cur_raw=%d (%d mA) temp=%d.%d C -> %d%% state=%d (holding state %d, candidate %d for %lld ms)", s_mv, cur, ma,
+             temp / 10, abs(temp % 10), (int)(f * 100 + 0.5f), raw_st, s_state, s_cand, (long long)((now - s_cand_us) / 1000));
     } else {
         LOGD(TAG, "v=%d mV cur_raw=%d (%d mA) temp=%d.%d C -> %d%% state=%d", s_mv, cur, ma, temp / 10, abs(temp % 10), (int)(f * 100 + 0.5f), st);
     }
@@ -80,6 +102,8 @@ static void refresh(void) {
 bool battery_port_init(i2c_master_bus_handle_t bus) {
     (void)bus;
     s_last_us = 0;
+    s_cand = -1;
+    s_seeded = false;
     refresh();
     LOGI(TAG, "init: %s", s_ok ? "gauge answering" : "no reading (meter hidden)");
     return s_ok;

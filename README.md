@@ -75,7 +75,7 @@ model_q4.bin  tokenizer.bin  sounds.bin
 第一版默认就把日志写到卡上，重启后仍在，方便事后拔卡看：
 
 - 文件：`apps/pocket_tank/logs/pocket_tank.log`（追加写，每行 `fflush`；进程退出时 `fsync`）
-- 轮转：超过 512 KB 时改名为 `pocket_tank.log.1` 并重新开头（只保留一代）
+- 轮转：超过 4 MB（默认，`log_max` 可调）时改名为 `pocket_tank.log.1` 并重新开头（只保留一代）
 - 默认级别：`info`；可选 `error / warn / info / debug / none`
 - 行格式：
 
@@ -103,7 +103,7 @@ status: 24.8 fps (248 frames), render 21.3 ms flush 9.8 ms, dt max 48.2 ms | rss
 ```ini
 # apps/pocket_tank/debug.cfg
 log_level = debug        # error | warn | info | debug | none（默认 info）
-log_max = 524288         # 单个日志文件上限，字节，默认 512 KB
+log_max = 4194304        # 单个日志文件上限，字节，默认 4 MB
 # log_file = /tmp/pocket_tank.log   # 改日志落点，默认 <app>/logs/pocket_tank.log
 # atten = 72               # 音频衰减 0..255，越大越小声，默认 72
 # touch_dev = /dev/input/event1    # 直接指定触摸 evdev，跳过自动探测
@@ -122,7 +122,7 @@ log_max = 524288         # 单个日志文件上限，字节，默认 512 KB
 - **显示**：`/dev/fb0` 要求 `360×360 32bpp`；校验失败会在日志里写明并退出。画面是 466×466 的 `TANK_ROUND`，`display_port.c` 逐点映射为 360×360 并做 180° 翻转（`s_xmap/s_ymap`）；如果实机画面上下/左右颠倒或旋转，改这两张映射表。双缓冲用 `FBIOPAN_DISPLAY` + `FBIO_WAITFORVSYNC`，失败则退回单页。
 - **触摸**：`touch_evdev.c` 读 cst816t evdev（0..359）→ 线性缩放到 466 网格 → `esp_port.c` 以伪 CST9217 报告交给 upstream `touch_port_ft3168.c` 做 180° 镜像和圆屏校准（`board_is_round()`，`CAL_LAND 10` / `CAL_R_Y_GAIN 1.059` / `CAL_R_Y_OFF 13`，main 里 `touch_port_set_bias(-10)` 抵消）。不对位时先用 `touch_mirror_x/y`、`touch_swap` 试方向；日志里 `touch` tag 会打出每次抬手的原始与映射坐标。
 - **音频**：`audio_port.c` 独立线程把 16 kHz 单声道混音线性 3 倍上采样成 48 kHz 立体声 S32_LE（960 帧一块），先 `disc_hw_audio_open` 再开 `pcm_open(0,3)`，退出时先关 PCM 再 `disc_hw_audio_close`。音量 0–100 用混音器自身音量并存 `settings.kv` 的 `volume`；`atten` 只做整机衰减。默认开鱼缸音效，可在设置页静音，不会保留原厂音乐。声音太大/太小就调 `debug.cfg` 的 `atten`。
-- **电池**：`battery_port.c` 每秒读 `disc_hw_battery_voltage_uv/current_raw/temperature_decic`，按 1S 锂电分段表得电量，电流 >20 mA 判充电、<-20 mA 判放电；头几秒无读数时状态行显示 `bat no`。表不准就改 `CURVE[]`。
+- **电池**：`battery_port.c` 每秒读 `disc_hw_battery_voltage_uv/current_raw/temperature_decic`，按 1S 锂电分段表得电量。驱动电流原始值为 µA（日志里 1353600 = ~1.35 A）；>20 mA 判充电、<-20 mA 判放电、电流在 ±20 mA 内且电压 ≥4.15 V 判满电。充放电状态变更需连续保持 3 秒才提交（去抖），避免满电末端充电电流在 0 附近脉动时 `FULL/CHARGING/ON BATTERY` 秒级来回跳并误触发插拔提示。头几秒无读数时状态行显示 `bat no`。表不准就改 `CURVE[]`。
 - **存档**：全部落在 `<app>/saves/`：`tank.sav`（原子写）、`storage.bin`（货架存储 2.8 MB，首次创建写满 0xFF）、`frame/`、访客/礼物 blob、`settings.kv`。清空存档/重置由游戏内页面和 upstream `progression_erase_all` 完成。
 - **LLM**：`advisor_llm.c` 用后台线程跑 `advisor_core`，主线程只取结果；模型或 tokenizer 缺失时退回规则顾问，日志里有 `LLM unavailable` 说明。决策耗时见每 10 秒状态行。
 - **息屏降载**：按 POWER 息屏后主循环降到 5 fps（`OFF_FRAME_MIN_MS=200`），`render_frame` 直接跳过（不渲染、不送显），鱼缸模拟仍按真实时间推进；LLM 顾问在息屏期间全局限速为每 15 秒最多一次新请求（`SCREEN_OFF_ASK_US`，被挡下的请求会在下一次状态变化或 45 秒空闲上限时重发）。亮屏的那一帧立即恢复 25 fps 全渲染；`status` 行在息屏时显示约 `5 fps`、`render 0.0 ms flush 0.0 ms`，末尾 `screen off`。

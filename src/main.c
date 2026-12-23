@@ -754,7 +754,7 @@ static void cleanup(void) {
 
 int main(int argc, char **argv) {
     int level = PT_LOG_INFO;
-    size_t max_bytes = 512u * 1024u;
+    size_t max_bytes = 4u * 1024u * 1024u;
     char cv[160];
     const char *env = getenv("PT_LOG_LEVEL");
     if (env && env[0]) { int l = pt_log_parse_level(env); if (l >= 0) level = l; }

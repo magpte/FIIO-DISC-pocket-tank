@@ -5,8 +5,8 @@
 # Log verbosity: error | warn | info | debug | none   (default: info)
 log_level = info
 
-# Single log file size cap in bytes before rotating to pocket_tank.log.1 (default: 524288)
-log_max = 524288
+# Single log file size cap in bytes before rotating to pocket_tank.log.1 (default: 4194304 = 4 MB)
+log_max = 4194304
 
 # Where the log is written (default: <app dir>/logs/pocket_tank.log)
 # log_file = /tmp/pocket_tank.log

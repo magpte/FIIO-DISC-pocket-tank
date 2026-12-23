@@ -17,7 +17,7 @@ static pthread_mutex_t s_mx = PTHREAD_MUTEX_INITIALIZER;
 static FILE *s_f;
 static char  s_path[512];
 static int   s_level = PT_LOG_INFO;
-static size_t s_max = 512u * 1024u;
+static size_t s_max = 4u * 1024u * 1024u;
 static size_t s_size;
 static int64_t s_t0_us;
 
