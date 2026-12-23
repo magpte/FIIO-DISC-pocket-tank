@@ -1,0 +1,9 @@
+{
+    "schema_version": 1,
+    "name": "口袋鱼缸",
+    "icon": "icon.png",
+    "executable": "pocket_tank",
+    "audio_mode": "self",
+    "power_manage": "y",
+    "long_press_exit": "y"
+}

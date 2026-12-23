@@ -1,0 +1,13 @@
+# build output
+build/
+*.o
+*.d
+
+# runtime state written by the app on the device / TF card
+logs/
+saves/
+debug.cfg
+
+# editor / OS
+.DS_Store
+Thumbs.db
