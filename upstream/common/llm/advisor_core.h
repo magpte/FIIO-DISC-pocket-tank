@@ -29,6 +29,8 @@ void advisor_core_encode(const tank_t *t, int idx, char *out, size_t n);
  * runner_up filled from the goal-token softmax. tokens_out (may be NULL)
  * receives prompt+generated token count for tok/s accounting. */
 goal_t advisor_core_infer(const char *state, int *tokens_out);
+/* DISC port (perf survey): prompt tokens encoded for the last infer() (0 before the first) */
+int    advisor_core_last_prompt_tok(void);
 
 /* the distribution layer knobs: sampling on (the model's own distribution,
  * T = 1) or greedy. Never a fallback - the model owns the decision either

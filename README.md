@@ -125,6 +125,8 @@ log_max = 524288         # 单个日志文件上限，字节，默认 512 KB
 - **电池**：`battery_port.c` 每秒读 `disc_hw_battery_voltage_uv/current_raw/temperature_decic`，按 1S 锂电分段表得电量，电流 >20 mA 判充电、<-20 mA 判放电；头几秒无读数时状态行显示 `bat no`。表不准就改 `CURVE[]`。
 - **存档**：全部落在 `<app>/saves/`：`tank.sav`（原子写）、`storage.bin`（货架存储 2.8 MB，首次创建写满 0xFF）、`frame/`、访客/礼物 blob、`settings.kv`。清空存档/重置由游戏内页面和 upstream `progression_erase_all` 完成。
 - **LLM**：`advisor_llm.c` 用后台线程跑 `advisor_core`，主线程只取结果；模型或 tokenizer 缺失时退回规则顾问，日志里有 `LLM unavailable` 说明。决策耗时见每 10 秒状态行。
+- **息屏降载**：按 POWER 息屏后主循环降到 5 fps（`OFF_FRAME_MIN_MS=200`），`render_frame` 直接跳过（不渲染、不送显），鱼缸模拟仍按真实时间推进；LLM 顾问在息屏期间全局限速为每 15 秒最多一次新请求（`SCREEN_OFF_ASK_US`，被挡下的请求会在下一次状态变化或 45 秒空闲上限时重发）。亮屏的那一帧立即恢复 25 fps 全渲染；`status` 行在息屏时显示约 `5 fps`、`render 0.0 ms flush 0.0 ms`，末尾 `screen off`。
+- **LLM 性能采样（临时）**：每次决策额外输出一行 INFO 日志 `prof: prompt N tok, out M tok, ... ms | matmul .. attn .. rmsq .. rope .. swiglu .. fw .. other ..`，数据来自 upstream `q4_model.c` 的 `q4_prof_us[6]`（`q4_clock_us = CLOCK_MONOTONIC` 微秒时钟，全阶段累计；`other` = 嵌入/最终 logits/softmax/tokenizer 与驱动开销，含约 1 ms 的计时自身开销）。这是为后续决策内核/节奏优化收集实机分段耗时用的，优化落地后移除。
 - **按键**：`disc_hw_keys_read` — POWER 开关屏/背光，VOL+ / VOL- 调音量并保存，PLAY 仅记日志。
 - **退出**：设置页底部最左新增电源图标按钮 **EXIT**（`SET_BOX_EXIT`/`SET_TAP_EXIT`）：点一下即保存存档（`progression_save`）并退出本应用，清理音频/显示/触摸后由固件重画原厂界面。原有 `long_press_exit: y`（长按电源键约 3 秒退出）仍可用。
 
@@ -134,7 +136,9 @@ log_max = 524288         # 单个日志文件上限，字节，默认 512 KB
 - `upstream/firmware_main/touch_port_ft3168.c`：设置页收到 `SET_TAP_EXIT` 时经 `s_set_what` 交给 main（日志 `settings: EXIT (leave the app)`）。
 - `src/main.c`：`render_frame` 中只有在**没有整页**（milestones / settings / updates / shop / collection / shelf / advanced / setup about 等）时才画点击鱼后的状态卡（`sel = page ? -1 : touch_port_selected()`）。此前页面已打开但仍按 `touch_port_selected()` 画状态卡，会叠在里程碑页和详情弹窗上；10 秒后被触摸端口的 `s_sel` 自动消失逻辑清掉，于是表现为"卡片挡住页面、过一会儿盲操消失"。收到 `SET_TAP_EXIT` 时存档、`audio_port_sleep`、置退出标志。
 - `upstream/common/tank.c`：新缸水草每根高度由 `VEG_START±0.04` 改为 `VEG_START±0.17`（0.18..0.52，床均值仍约 0.35，不影响生长/舒适度）；剑叶草种下/复位用 `veg_plant_seed` 同样按株随机；剪刀 `veg_cut` 每根被剪到的草在剪切线高度附近随机（×0.86..1.06，夹在 `VEG_NUB` 与旧高度以下），不再剪成一条直线。存档仍然按株写 `veg_h`，旧档直读。
-- `src/advisor_llm.c`：已经是绝对路径的模型/tokenizer 不再先拼一次 `app_dir()` 产生无用的 `...//...` 探测警告。
+- `src/advisor_llm.c`：已经是绝对路径的模型/tokenizer 不再先拼一次 `app_dir()` 产生无用的 `...//...` 探测警告。当前额外开启了 `q4_clock_us` 并每次决策打 `prof:` 一行（临时性能采样，见上）。
+- `src/main.c`（息屏）：`render_frame` 在息屏且不在加载/引导动画/擦除页时直接返回，不渲染也不 flush；主循环息屏时 200 ms 一拍；`tank_tick` 的顾问通过 `advise_tick` 在息屏时限速（`SCREEN_OFF_ASK_US`）。
+- `upstream/common/llm/advisor_core.c/.h`：仅新增 `advisor_core_last_prompt_tok()`（记录上次决策的 prompt token 数，给 `prof:` 日志用），推理逻辑未改。
 - `src/battery_port.c`：电池 INFO 日志只在状态变化（充电/放电/满/首次成功）时打，避免电压在 56/57% 边界抖动导致每秒一条；逐秒采样仍在 DEBUG。
 
 ## 已知限制（第一版）

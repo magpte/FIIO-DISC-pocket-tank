@@ -68,6 +68,8 @@ double  advisor_llm_avg_conf(void);
 #define GRASS_LOOP_MOMENTS  88
 #define GRASS_LOOP_BUDGET   (2816u * 1024u)
 #define FRAME_MIN_MS        40            /* 25 fps ceiling, as upstream */
+#define OFF_FRAME_MIN_MS    200           /* screen off: 5 fps tick (the tank keeps real time, the glass is dark) */
+#define SCREEN_OFF_ASK_US   (15LL * 1000000)   /* screen off: at most one new LLM ask this often (the model is the real CPU cost) */
 #define LOW_BATTERY_FRAC    0.10f         /* upstream firmware main.c */
 
 /* ---- state ---- */
@@ -77,6 +79,21 @@ static int s_cur;
 static bool llm_ok;
 static bool s_quit, s_restart;
 static int s_key_fd = -1;
+
+/* ---- advisor dispatch: the LLM while the glass is on, rate-limited while it is off ---- */
+/* The 4-bit model is ~1.9 s of CPU per decision and the one real load on this board. With the
+   screen off nobody is watching: keep the simulation running (real time at 5 fps, see main()) but
+   let at most one new ask through per SCREEN_OFF_ASK_US. An ask dropped here is not lost forever -
+   the tank marks its signature and asks again on the next state change, or at its 45 s ceiling. */
+static goal_t advise_tick(const tank_t *t, int fish_idx, bool request) {
+    static int64_t s_last_ask_us;
+    if (request && pt_screen_is_off()) {
+        const int64_t now = esp_timer_get_time();
+        if (s_last_ask_us && now - s_last_ask_us < SCREEN_OFF_ASK_US) request = false;
+        else s_last_ask_us = now;
+    }
+    return llm_ok ? advisor_llm(t, fish_idx, request) : advisor_rules(t, fish_idx, request);
+}
 
 /* loading / boot show */
 static bool s_loaded, s_load_swap, s_loading_last = true;
@@ -312,6 +329,12 @@ static void erase_everything(bool forget_wifi) {
 static void render_frame(int64_t now, float dt, uint32_t *frames, int64_t *render_us, int64_t *flush_us) {
     uint16_t *f = fb[s_cur];
     if (!f) return;
+    /* DISC port: screen off (POWER) - the glass is dark, so the drawing work (the scene render,
+       the blits, the RGB565->XRGB8888 flush) is skipped; frame_step still ticks the tank at the
+       reduced off cadence (OFF_FRAME_MIN_MS) and the first frame after POWER-on repaints at once.
+       The loading/boot show and the ERASING page keep running: they are state machines. */
+    if (pt_screen_is_off() && s_loaded && !s_loading_last && !s_erase_ans && !boot_show_on() && !render_grass_loop_warming())
+        return;
     render_frame_begin();
     render_gift_allow(!setup_active() && !touch_port_confirm_up() && !adv_up());
 
@@ -548,7 +571,7 @@ static void frame_step(int64_t *last_us, int64_t *frames_since_log, int64_t *ren
     tank.ui_cover = tank.hold_light || touch_port_milestones() || touch_port_settings() || touch_port_updates() || touch_port_shop() || touch_port_collection()
                     || touch_port_battery() || touch_port_shelf() || adv_up();
 
-    tank_tick(&tank, dt, llm_ok ? advisor_llm : advisor_rules);
+    tank_tick(&tank, dt, advise_tick);
     progression_tick(&tank, dt);
     battery_frame(now, false);
     if (llm_ok && advisor_core_damaged()) notice_model_damaged();
@@ -766,7 +789,7 @@ int main(int argc, char **argv) {
             log_t = t1; frames = 0; render_us = 0; flush_us = 0; dt_max = 0;
         }
         int64_t spent = t1 - t0;
-        int64_t goal = (int64_t)FRAME_MIN_MS * 1000;
+        int64_t goal = (int64_t)(pt_screen_is_off() ? OFF_FRAME_MIN_MS : FRAME_MIN_MS) * 1000;
         if (spent < goal) usleep((useconds_t)(goal - spent));
         (void)frame_i;
     }

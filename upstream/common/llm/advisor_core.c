@@ -15,6 +15,8 @@ static uint32_t g_rng = 0x9E3779B9u;
 static float g_last_p[GOAL_COUNT];
 static volatile bool g_damaged;   /* a decision's odds came back not a number: the model is damaged (notice.h) */
 static bool not_a_number(float v) { uint32_t u; memcpy(&u, &v, 4); return (u & 0x7f800000u) == 0x7f800000u; }   /* NaN or inf, by the bits (no isfinite: a fast-math build may drop it) */
+static int g_last_prompt_tok;   /* DISC port (perf survey): prompt token count of the last infer() */
+int advisor_core_last_prompt_tok(void) { return g_last_prompt_tok; }
 bool  advisor_core_sample = true;
 float advisor_core_temp   = 1.0f;
 
@@ -136,6 +138,7 @@ goal_t advisor_core_infer(const char *state, int *tokens_out) {
     char prompt[400];
     snprintf(prompt, sizeof prompt, "%s ->", state);
     int toks[64]; int n = word_tok_encode(&g_tok, prompt, toks, 60);
+    g_last_prompt_tok = n;
     int out[8];
     float temp = advisor_core_sample ? advisor_core_temp : 0;
     /* max_out 3 = goal + " urgency" + digit: everything the parser reads;

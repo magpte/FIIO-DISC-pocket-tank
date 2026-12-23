@@ -59,9 +59,15 @@ static void *worker(void *arg) {
         g_busy = true;
         pthread_mutex_unlock(&g_mx);
 
+        /* DISC port (perf survey): where one decision's microseconds go, reset per decision */
+        int ntok = 0;
+        for (int i = 0; i < 6; i++) q4_prof_us[i] = 0;
         int64_t t0 = now_us();
-        goal_t g = advisor_core_infer(state, NULL);
+        goal_t g = advisor_core_infer(state, &ntok);
         int64_t dt = now_us() - t0;
+        const int64_t pf[6] = { q4_prof_us[0], q4_prof_us[1], q4_prof_us[2], q4_prof_us[3], q4_prof_us[4], q4_prof_us[5] };
+        const int64_t pf_sum = pf[0] + pf[1] + pf[2] + pf[3] + pf[4] + pf[5];
+        const int prompt_tok = advisor_core_last_prompt_tok();
 
         pthread_mutex_lock(&g_mx);
         g_resp_goal = g;
@@ -76,6 +82,12 @@ static void *worker(void *arg) {
         LOGD(TAG, "decision #%lu: slot %d gen %u -> %s urgency %.1f p=%.2f runner %s in %lld ms", g_decisions, fish, gen,
              g.id < GOAL_COUNT ? GOAL_NAMES[g.id] : "<none>", g.urgency, g.confidence,
              g.runner_up < GOAL_COUNT ? GOAL_NAMES[g.runner_up] : "-", (long long)(dt / 1000));
+        /* TEMPORARY (perf survey): q4_prof_us stages (upstream q4_model.c): 0 matmuls, 1 attention,
+           2 rmsnorm+quantize, 3 RoPE, 4 swiglu, 5 single-token forward(); other = embeddings, logits,
+           softmax, tokenizer + driver overhead. Remove once the decision is made. */
+        LOGI(TAG, "prof: prompt %d tok, out %d tok, %lld ms | matmul %.1f attn %.1f rmsq %.1f rope %.1f swiglu %.1f fw %.1f other %.1f",
+             prompt_tok, ntok - prompt_tok, (long long)(dt / 1000),
+             pf[0] / 1e3, pf[1] / 1e3, pf[2] / 1e3, pf[3] / 1e3, pf[4] / 1e3, pf[5] / 1e3, (dt - pf_sum) / 1e3);
         if (dt > 600000) LOGW(TAG, "slow inference: %lld ms (slot %d)", (long long)(dt / 1000), fish);
     }
     return NULL;
@@ -117,6 +129,7 @@ bool advisor_llm_init(const char *model_path, const char *tok_path) {
         return false;
     }
     free(tb);
+    q4_clock_us = now_us;          /* TEMPORARY (perf survey): fills q4_prof_us per stage; NULL turns it off */
     pthread_t th;
     if (pthread_create(&th, NULL, worker, NULL) != 0) { LOGE(TAG, "pthread_create(llm worker) failed"); return false; }
     pthread_detach(th);
