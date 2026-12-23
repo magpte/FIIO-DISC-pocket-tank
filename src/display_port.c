@@ -26,6 +26,7 @@
 static const char *TAG = "display";
 
 #define PANEL_PX 360
+#define TAPS     3                          /* a 1.294x box spans at most 3 source pixels on a side */
 
 static int s_fd = -1;
 static uint8_t *s_mem;
@@ -36,8 +37,17 @@ static size_t s_page_bytes;                 /* line_length * yres */
 static bool s_db;                           /* double buffering on */
 static bool s_vsync_ok;
 static int s_disp_page;                     /* page on the glass now */
-static uint16_t s_xmap[PANEL_PX];           /* dest column -> tank x (turned 180) */
-static uint16_t s_ymap[PANEL_PX];           /* dest row -> tank y */
+/* DOWNSAMPLE (466 -> 360): a separable box filter in exact area coverage. Every panel pixel covers
+ * TANK_W / PANEL_PX (= 1.294) source pixels in each axis, so it blends 2 or 3 source pixels with
+ * fixed weights that sum to 256. The nearest-neighbour map this replaces dropped ~23% of the rows
+ * and columns outright (1 px strokes vanished): the horizontal pass runs over every source row into
+ * s_hbuf (466 x 360 RGB565, 335 KB), then the vertical pass blends 2-3 rows per panel row straight
+ * into the XRGB8888 framebuffer. Both passes fold in the 180-degree turn. */
+static uint16_t s_xt[PANEL_PX][TAPS];       /* dest column -> source columns (turned 180), 2 or 3 of them */
+static uint8_t  s_xw[PANEL_PX][TAPS];       /* their weights, /256 */
+static uint16_t s_yt[PANEL_PX][TAPS];       /* dest row -> source rows (turned 180) */
+static uint8_t  s_yw[PANEL_PX][TAPS];
+static uint16_t s_hbuf[TANK_H * PANEL_PX];  /* horizontally filtered source rows */
 static bool s_first_flush = true;
 static int s_flush_count;
 static int64_t s_flush_us_total;
@@ -61,6 +71,39 @@ static bool wait_vsync(void) {
         return true;
     }
     return false;
+}
+
+/* One axis of the box filter: panel index d covers the source interval [(d*SRC), (d+1)*SRC) / PANEL_PX.
+ * Collects the 2-3 source pixels it overlaps with area weights (/256, summing to exactly 256), with
+ * the 180-degree turn folded in (source index SRC-1-j). Unused slots repeat the last tap at weight 0. */
+static void build_taps(uint16_t (*tap)[3], uint8_t (*wt)[3], int src_len) {
+    for (int d = 0; d < PANEL_PX; d++) {
+        const int lo = d * src_len, hi = (d + 1) * src_len;
+        int j = lo / PANEL_PX, k = 0, wsum = 0, wmax = 0, imax = 0;
+        for (; k < TAPS && j < src_len; j++) {
+            int a = j * PANEL_PX, b = a + PANEL_PX;
+            int c0 = a > lo ? a : lo, c1 = b < hi ? b : hi;
+            if (c1 <= c0) continue;
+            int w = ((c1 - c0) * 256 + src_len / 2) / src_len;
+            if (w < 1) w = 1;
+            tap[d][k] = (uint16_t)(src_len - 1 - j);
+            wt[d][k] = (uint8_t)w;
+            wsum += w;
+            if (w > wmax) { wmax = w; imax = k; }
+            k++;
+        }
+        if (k == 0) {                        /* cannot happen with a 1.294x ratio; keep a safe entry anyway */
+            tap[d][0] = (uint16_t)(src_len - 1 - lo / PANEL_PX); wt[d][0] = 255; k = 1; wsum = 255; imax = 0;
+        }
+        int diff = 256 - wsum;               /* rounding: put the 1-2 unit residue on the heaviest tap */
+        if (diff) {
+            int w = (int)wt[d][imax] + diff;
+            if (w < 0) w = 0;
+            if (w > 255) w = 255;
+            wt[d][imax] = (uint8_t)w;
+        }
+        for (int q = k; q < TAPS; q++) { tap[d][q] = tap[d][k - 1]; wt[d][q] = 0; }
+    }
 }
 
 bool display_port_init(void) {
@@ -98,21 +141,11 @@ bool display_port_init(void) {
         if (!s_vsync_ok) { LOGW(TAG, "FBIO_WAITFORVSYNC unavailable/failed (%s): double buffering off, drawing to page 0", strerror(errno)); s_db = false; }
     } else s_db = false;
     s_disp_page = 0;
-    for (int i = 0; i < PANEL_PX; i++) {
-        int t = (int)((i + 0.5f) * (float)TANK_W / (float)PANEL_PX);
-        if (t < 0) t = 0;
-        if (t > TANK_W - 1) t = TANK_W - 1;
-        s_xmap[i] = (uint16_t)(TANK_W - 1 - t);   /* the picture is sent turned 180 degrees */
-        s_ymap[i] = (uint16_t)(TANK_H - 1 - t);
-    }
-    LOGI(TAG, "display_port_init ok: %s, %s", s_db ? "double buffered (FBIOPAN + vsync)" : "single page", "466x466 RGB565 -> 360x360 XRGB8888, turned 180");
+    build_taps(s_xt, s_xw, TANK_W);
+    build_taps(s_yt, s_yw, TANK_H);
+    LOGI(TAG, "display_port_init ok: %s, %s", s_db ? "double buffered (FBIOPAN + vsync)" : "single page",
+         "466x466 RGB565 -> 360x360 XRGB8888, box-filtered downscale, turned 180");
     return true;
-}
-
-static inline uint32_t rgb565_to_fb(uint16_t c) {
-    uint32_t r5 = (c >> 11) & 31u, g6 = (c >> 5) & 63u, b5 = c & 31u;
-    uint32_t r8 = (r5 << 3) | (r5 >> 2), g8 = (g6 << 2) | (g6 >> 4), b8 = (b5 << 3) | (b5 >> 2);
-    return (r8 << s_red_off) | (g8 << s_green_off) | (b8 << s_blue_off) | ((uint32_t)s_alpha_val << s_alpha_off);
 }
 
 void display_port_flush(const uint16_t *fb) {
@@ -122,10 +155,36 @@ void display_port_flush(const uint16_t *fb) {
     if (s_first_flush) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); t0 = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000; }
     int render_page = s_db ? (s_disp_page ^ 1) : 0;
     uint8_t *dst_page = s_mem + (size_t)render_page * s_page_bytes;
+    /* pass 1: horizontal box filter, every source row -> 360 RGB565 columns */
+    for (int sy = 0; sy < TANK_H; sy++) {
+        const uint16_t *src = fb + (size_t)sy * TANK_W;
+        uint16_t *row = s_hbuf + (size_t)sy * PANEL_PX;
+        for (int x = 0; x < PANEL_PX; x++) {
+            const uint16_t c0 = src[s_xt[x][0]], c1 = src[s_xt[x][1]], c2 = src[s_xt[x][2]];
+            const uint32_t w0 = s_xw[x][0], w1 = s_xw[x][1], w2 = s_xw[x][2];
+            uint32_t r = ((((c0 >> 11) & 31u) * w0 + ((c1 >> 11) & 31u) * w1 + ((c2 >> 11) & 31u) * w2 + 128u) >> 8);
+            uint32_t g = ((((c0 >> 5) & 63u) * w0 + ((c1 >> 5) & 63u) * w1 + ((c2 >> 5) & 63u) * w2 + 128u) >> 8);
+            uint32_t b = (((c0 & 31u) * w0 + (c1 & 31u) * w1 + (c2 & 31u) * w2 + 128u) >> 8);
+            row[x] = (uint16_t)((r << 11) | (g << 5) | b);
+        }
+    }
+    /* pass 2: vertical box filter straight into XRGB8888 (2-3 rows per panel row) */
     for (int y = 0; y < PANEL_PX; y++) {
-        const uint16_t *src = fb + (size_t)s_ymap[y] * TANK_W;
+        const uint16_t *r0 = s_hbuf + (size_t)s_yt[y][0] * PANEL_PX;
+        const uint16_t *r1 = s_hbuf + (size_t)s_yt[y][1] * PANEL_PX;
+        const uint16_t *r2 = s_hbuf + (size_t)s_yt[y][2] * PANEL_PX;
+        const uint32_t w0 = s_yw[y][0], w1 = s_yw[y][1], w2 = s_yw[y][2];
         uint32_t *dst = (uint32_t *)(dst_page + (size_t)y * s_fi.line_length);
-        for (int x = 0; x < PANEL_PX; x++) dst[x] = rgb565_to_fb(src[s_xmap[x]]);
+        for (int x = 0; x < PANEL_PX; x++) {
+            const uint16_t c0 = r0[x], c1 = r1[x], c2 = r2[x];
+            uint32_t r = ((((c0 >> 11) & 31u) * w0 + ((c1 >> 11) & 31u) * w1 + ((c2 >> 11) & 31u) * w2 + 128u) >> 8);
+            uint32_t g = ((((c0 >> 5) & 63u) * w0 + ((c1 >> 5) & 63u) * w1 + ((c2 >> 5) & 63u) * w2 + 128u) >> 8);
+            uint32_t b = (((c0 & 31u) * w0 + (c1 & 31u) * w1 + (c2 & 31u) * w2 + 128u) >> 8);
+            r = (r << 3) | (r >> 2);
+            g = (g << 2) | (g >> 4);
+            b = (b << 3) | (b >> 2);
+            dst[x] = (r << s_red_off) | (g << s_green_off) | (b << s_blue_off) | ((uint32_t)s_alpha_val << s_alpha_off);
+        }
     }
     if (s_db) {
         s_vi.yoffset = (uint32_t)(render_page * PANEL_PX);

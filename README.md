@@ -119,7 +119,7 @@ log_max = 4194304        # 单个日志文件上限，字节，默认 4 MB
 
 ## 平台层要点（排查时用得上）
 
-- **显示**：`/dev/fb0` 要求 `360×360 32bpp`；校验失败会在日志里写明并退出。画面是 466×466 的 `TANK_ROUND`，`display_port.c` 逐点映射为 360×360 并做 180° 翻转（`s_xmap/s_ymap`）；如果实机画面上下/左右颠倒或旋转，改这两张映射表。双缓冲用 `FBIOPAN_DISPLAY` + `FBIO_WAITFORVSYNC`，失败则退回单页。
+- **显示**：`/dev/fb0` 要求 `360×360 32bpp`；校验失败会在日志里写明并退出。画面是 466×466 的 `TANK_ROUND`，`display_port.c` 用**两遍可分离盒式滤波**（面积覆盖，精确权重，2–3 抽头，`s_xt/s_xw/s_yt/s_yw` 在 init 时预计算）缩放到 360×360 并同时完成 180° 翻转，再写入 XRGB8888。相比原来的最近邻点采样（会丢掉约 23% 的行/列，1 px 细线可能整条消失），现在每个源像素都参与、1 px 线不再丢失，文字/图标边缘更完整。双缓冲用 `FBIOPAN_DISPLAY` + `FBIO_WAITFORVSYNC`，失败则退回单页。
 - **触摸**：`touch_evdev.c` 读 cst816t evdev（0..359）→ 线性缩放到 466 网格 → `esp_port.c` 以伪 CST9217 报告交给 upstream `touch_port_ft3168.c` 做 180° 镜像和圆屏校准（`board_is_round()`，`CAL_LAND 10` / `CAL_R_Y_GAIN 1.059` / `CAL_R_Y_OFF 13`，main 里 `touch_port_set_bias(-10)` 抵消）。不对位时先用 `touch_mirror_x/y`、`touch_swap` 试方向；日志里 `touch` tag 会打出每次抬手的原始与映射坐标。
 - **音频**：`audio_port.c` 独立线程把 16 kHz 单声道混音线性 3 倍上采样成 48 kHz 立体声 S32_LE（960 帧一块），先 `disc_hw_audio_open` 再开 `pcm_open(0,3)`，退出时先关 PCM 再 `disc_hw_audio_close`。音量 0–100 用混音器自身音量并存 `settings.kv` 的 `volume`；`atten` 只做整机衰减。默认开鱼缸音效，可在设置页静音，不会保留原厂音乐。声音太大/太小就调 `debug.cfg` 的 `atten`。
 - **电池**：`battery_port.c` 每秒读 `disc_hw_battery_voltage_uv/current_raw/temperature_decic`，按 1S 锂电分段表得电量。驱动电流原始值为 µA（日志里 1353600 = ~1.35 A）；>20 mA 判充电、<-20 mA 判放电、电流在 ±20 mA 内且电压 ≥4.15 V 判满电。充放电状态变更需连续保持 3 秒才提交（去抖），避免满电末端充电电流在 0 附近脉动时 `FULL/CHARGING/ON BATTERY` 秒级来回跳并误触发插拔提示。头几秒无读数时状态行显示 `bat no`。表不准就改 `CURVE[]`。
@@ -134,6 +134,8 @@ log_max = 4194304        # 单个日志文件上限，字节，默认 4 MB
 
 - `upstream/common/render.h` / `render.c`：设置页脚部由 3 个方块（UPDATES | LINK | CLOSE）改为 4 个（**EXIT** | UPDATES | LINK | CLOSE，`SET_NAV_X` 按 4 个重排，EXIT 用代码画的电源符号 + 暖色，其他仍用原图标）；`SET_TAP_EXIT = 17`、`SET_BOX_EXIT = 0`。里程碑详情卡片（鱼卡片弹窗）：不可出售时也立即显示原因行（`KEEP AT LEAST TWO FISH` / `VISITING NEXT DOOR` / `LIGHT ON TO NAME THIS FRY` 等），不再留空一圈等点 SELL 才出现；鱼的头像最小 0.85（小鱼苗不再缩成一点）。静音/拖动等原有逻辑不变。
 - `upstream/firmware_main/touch_port_ft3168.c`：设置页收到 `SET_TAP_EXIT` 时经 `s_set_what` 交给 main（日志 `settings: EXIT (leave the app)`）。
+- `src/display_port.c`（缩放清晰度 A）：`s_xmap/s_ymap` 最近邻映射换成两遍盒式滤波（水平 466 行 → 360 列中间缓冲 `s_hbuf`，再垂直 360 行直写 fb），权重为精确面积覆盖、归一化到 256，RGB565 在各通道上加权并四舍五入；翻转在抽头表里完成。`flush` 耗时从约 2.5 ms 升到约 4–6 ms（实机 `status` 行可看），仍远低于 40 ms 帧预算。
+- `upstream/common/render.c`（文字加粗 C）：`draw_text` 在 `scale == 2` 时把每个亮像素从 2×2 扩成 3×3（右下各多 1 个逻辑像素），字距仍留 1 逻辑像素；scale 1 与 scale 3 保持原样。用于弥补 466→360 缩放后 2×2 笔画只剩 1.55 px 易发灰/断笔的问题。想关掉只需把 `draw_text` 里 `if (scale == 2)` 的加粗分支改回普通分支。
 - `src/main.c`：`render_frame` 中只有在**没有整页**（milestones / settings / updates / shop / collection / shelf / advanced / setup about 等）时才画点击鱼后的状态卡（`sel = page ? -1 : touch_port_selected()`）。此前页面已打开但仍按 `touch_port_selected()` 画状态卡，会叠在里程碑页和详情弹窗上；10 秒后被触摸端口的 `s_sel` 自动消失逻辑清掉，于是表现为"卡片挡住页面、过一会儿盲操消失"。收到 `SET_TAP_EXIT` 时存档、`audio_port_sleep`、置退出标志。
 - `upstream/common/tank.c`：新缸水草每根高度由 `VEG_START±0.04` 改为 `VEG_START±0.17`（0.18..0.52，床均值仍约 0.35，不影响生长/舒适度）；剑叶草种下/复位用 `veg_plant_seed` 同样按株随机；剪刀 `veg_cut` 每根被剪到的草在剪切线高度附近随机（×0.86..1.06，夹在 `VEG_NUB` 与旧高度以下），不再剪成一条直线。存档仍然按株写 `veg_h`，旧档直读。
 - `src/advisor_llm.c`：已经是绝对路径的模型/tokenizer 不再先拼一次 `app_dir()` 产生无用的 `...//...` 探测警告。当前额外开启了 `q4_clock_us` 并每次决策打 `prof:` 一行（临时性能采样，见上）。

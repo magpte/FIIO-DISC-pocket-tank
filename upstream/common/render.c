@@ -13228,9 +13228,18 @@ static void draw_text(ctx_t *c, int x, int y, int scale, uint32_t rgb, const cha
             }
 #else
             for (int k = 0; k < 5; k++)
-                if (g[r] & (0x10 >> k))
-                    for (int yy = 0; yy < scale; yy++)
-                        span(c, x + k * scale, x + k * scale + scale - 1, y + r * scale + yy, &col, 255);
+                if (g[r] & (0x10 >> k)) {
+                    if (scale == 2) {
+                        /* DISC port (bold body text): a scale-2 dot is 2x2 logical px (1.55 px after the
+                           466->360 downscale). Widen each lit dot by one logical px right and down (3x3)
+                           so thin strokes stay solid instead of greying out; still 1 px left between
+                           glyphs (advance stays 12, glyph goes 10 -> 11 wide). */
+                        for (int yy = 0; yy < 3; yy++)
+                            span(c, x + k * scale, x + k * scale + scale, y + r * scale + yy, &col, 255);
+                    } else
+                        for (int yy = 0; yy < scale; yy++)
+                            span(c, x + k * scale, x + k * scale + scale - 1, y + r * scale + yy, &col, 255);
+                }
 #endif
     }
 }
